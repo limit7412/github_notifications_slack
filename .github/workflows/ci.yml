@@ -19,7 +19,7 @@ jobs:
       - name: install crystal
         uses: crystal-lang/install-crystal@v1.10.0
         with:
-          crystal: 1.21.0
+          crystal: 1.22.3
 
       - name: install shards
         run: shards install
