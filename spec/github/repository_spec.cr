@@ -1,0 +1,109 @@
+require "../spec_helper"
+require "http/server"
+require "../../src/github/repository"
+
+# 取得した通知の本文をログへ出す処理が spec の出力を埋めないよう、ログを止める。
+Log.setup(:none)
+
+# GET /notifications を模したローカルの HTTP サーバー。
+# 未読 unread 件を、1 ページあたり最大 server_max 件で返す。per_page が
+# server_max を超えていれば server_max に丸める（公式ドキュメントが記載する
+# 「max 50」の挙動を再現する）。受け取ったクエリは requests に記録する。
+private class FakeNotificationsApi
+  getter requests = [] of URI::Params
+
+  def initialize(@unread : Int32, @server_max : Int32 = 50)
+    @server = HTTP::Server.new do |context|
+      params = context.request.query_params
+      @requests << params
+      per_page = Math.min(params["per_page"].to_i, @server_max)
+      offset = (params["page"].to_i - 1) * per_page
+      count = (@unread - offset).clamp(0, per_page)
+      context.response.content_type = "application/json"
+      context.response.print Array.new(count) { |i| notification(offset + i) }.to_json
+    end
+    @address = @server.bind_tcp "127.0.0.1", 0
+    spawn { @server.listen }
+    Fiber.yield
+  end
+
+  def uri : URI
+    URI.parse "http://#{@address}"
+  end
+
+  def close
+    @server.close
+  end
+
+  private def notification(index : Int32)
+    {
+      reason:     "subscribed",
+      subject:    {type: "Issue", title: "title #{index}", url: ""},
+      repository: {full_name: "octocat/Hello-World", owner: {login: "octocat"}},
+      updated_at: "2026-07-14T00:00:00Z",
+    }
+  end
+end
+
+private def with_api(unread : Int32, server_max : Int32 = 50, &)
+  api = FakeNotificationsApi.new(unread, server_max)
+  begin
+    yield api, Github::NotificationRepository.new("token", api.uri)
+  ensure
+    api.close
+  end
+end
+
+private BEFORE = Time.utc(2026, 7, 15)
+
+describe Github::NotificationRepository do
+  describe "#find_notifications_unread" do
+    it "requests the documented maximum page size" do
+      with_api(unread: 3) do |api, repo|
+        repo.find_notifications_unread(BEFORE).size.should eq 3
+
+        api.requests.size.should eq 1
+        api.requests.first["per_page"].should eq "50"
+        api.requests.first["before"].should eq BEFORE.to_rfc3339
+      end
+    end
+
+    # issue #140: per_page に 100 を指定していた頃は、API が 50 件に丸めると
+    # 1 ページ目の 50 件を最終ページと判定し、残りを取得しなかった。
+    it "fetches every page when the API caps a page at 50 items" do
+      with_api(unread: 120) do |api, repo|
+        notifications = repo.find_notifications_unread(BEFORE)
+
+        notifications.size.should eq 120
+        notifications.map(&.subject.title).to_set.size.should eq 120
+        api.requests.map { |params| params["page"] }.should eq ["1", "2", "3"]
+      end
+    end
+
+    it "confirms the end with an empty page when unread count is a multiple of the page size" do
+      with_api(unread: 100) do |api, repo|
+        repo.find_notifications_unread(BEFORE).size.should eq 100
+
+        api.requests.map { |params| params["page"] }.should eq ["1", "2", "3"]
+      end
+    end
+
+    # 取得しきれないまま既読化すると未取得の通知が Slack に送られずに消えるため、
+    # ページ数の上限に達した実行は 1 件も返さない。
+    it "returns nothing when unread notifications exceed the page limit" do
+      limit = Github::NotificationRepository::PER_PAGE * Github::NotificationRepository::MAX_PAGES
+      with_api(unread: limit) do |api, repo|
+        repo.find_notifications_unread(BEFORE).should be_empty
+
+        api.requests.size.should eq Github::NotificationRepository::MAX_PAGES
+      end
+    end
+
+    it "returns everything just below the page limit" do
+      limit = Github::NotificationRepository::PER_PAGE * Github::NotificationRepository::MAX_PAGES
+      with_api(unread: limit - 1) do |_api, repo|
+        repo.find_notifications_unread(BEFORE).size.should eq limit - 1
+      end
+    end
+  end
+end
