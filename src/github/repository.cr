@@ -5,12 +5,21 @@ require "../runtime/lambda"
 
 module Github
   class NotificationRepository
-    PER_PAGE  = 100 # GitHub /notifications の per_page 上限
-    MAX_PAGES =  20 # 暴走防止の取得ページ数上限（＝最大 2000 件）
+    # GET /notifications の per_page 上限。公式ドキュメントは「max 50」と
+    # 記載している（リポジトリ単位の /repos/{owner}/{repo}/notifications は
+    # 「max 100」で、エンドポイントによって上限が違う）。
+    # 上限を超える値を指定して API 側で 50 件に丸められると、未読が 50 件
+    # 以上あっても「取得件数が PER_PAGE 未満」の判定が 1 ページ目で真になり、
+    # 2 ページ目以降を取得しないまま既読化してしまう。そのため、ドキュメント
+    # の上限をそのまま指定する（issue #140）。
+    PER_PAGE = 50
+    # 暴走防止の取得ページ数上限（＝最大 2000 件）。
+    MAX_PAGES = 40
 
-    def initialize(@token : String)
-      uri = URI.parse "https://api.github.com"
-      @github = HTTP::Client.new uri
+    # base_uri は spec でローカルの HTTP サーバーへ向けるための引数で、
+    # 本番では既定値のまま使う。
+    def initialize(@token : String, base_uri : URI = URI.parse("https://api.github.com"))
+      @github = HTTP::Client.new base_uri
 
       @github.before_request do |request|
         request.headers["Authorization"] = "token #{@token}"
@@ -77,7 +86,8 @@ module Github
         page_items = Array(Notification).from_json(res.body)
         notifications.concat page_items
 
-        # 最終ページ（取得件数が上限未満）に達したら取得完了。
+        # 最終ページ（取得件数が PER_PAGE 未満）に達したら取得完了。
+        # 未読がちょうど PER_PAGE の倍数のときは、次の空ページで完了になる。
         if page_items.size < PER_PAGE
           complete = true
           break
