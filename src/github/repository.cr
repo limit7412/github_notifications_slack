@@ -293,5 +293,26 @@ module Github
         raise "notifications read api returned #{res.status_code}: #{res.body}"
       end
     end
+
+    # 1 つのリポジトリの通知だけを既読化する。owner で通知を絞り込むときに使う。
+    #
+    # PUT /notifications はアカウントの全通知が対象なので、絞り込みで対象外にした
+    # owner の通知まで既読になる。同じアカウントの通知を別の関数が受け持つ運用では、
+    # その関数が送る前に通知が消えてしまう。リポジトリ単位の API なら、送信した
+    # 通知のあるリポジトリだけを既読にできる。
+    #
+    # last_read_at は notification_to_read と同じく排他的境界として扱う。公式
+    # ドキュメントの説明は両エンドポイントで同じ文面だが、このエンドポイントの
+    # 境界は実 API では未検証である。
+    def repository_notifications_to_read(full_name : String, last_read_at : Time)
+      headers = HTTP::Headers{"Content-Type" => "application/json"}
+      body = {last_read_at: last_read_at.to_utc}.to_json
+      res = @github.put "/repos/#{full_name}/notifications", headers: headers, body: body
+
+      # 失敗時に例外で送信を止める理由は notification_to_read と同じ。
+      unless res.success?
+        raise "repository notifications read api returned #{res.status_code} for #{full_name}: #{res.body}"
+      end
+    end
   end
 end

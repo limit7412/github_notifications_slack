@@ -1,6 +1,8 @@
+require "../github/owner_filter"
 require "../github/repository"
 require "../github/usecase"
 require "./repository"
+require "../runtime/lambda"
 
 module Notify
   class Usecase
@@ -8,6 +10,7 @@ module Notify
       @github_repo : Github::NotificationRepository,
       @github_uc : Github::Usecase,
       @poster : Notify::PostRepository,
+      @owner_filter : Github::OwnerFilter = Github::OwnerFilter.new,
     )
     end
 
@@ -22,9 +25,17 @@ module Notify
 
       # updated_at 昇順にソートしてから送信することで、送信済み分を
       # last_read_at で都度既読化できるようにする（issue #94）。
-      notifications = @github_repo
-        .find_notifications_unread(fetched_at)
-        .sort_by(&.updated_at)
+      fetched = @github_repo.find_notifications_unread(fetched_at)
+
+      # 対象外の owner の通知は送らず、既読にもしない（INCLUDE_OWNERS /
+      # EXCLUDE_OWNERS）。未読のまま残すので、同じアカウントの通知を受け持つ
+      # 別の関数がそれを取得できる。
+      notifications = fetched
+        .select { |item| @owner_filter.allows? item.repository.owner.login }
+        .sort_by!(&.updated_at)
+
+      skipped = fetched.size - notifications.size
+      Serverless::Lambda.print_log "skip #{skipped} notifications by owner filter" if skipped.positive?
 
       return {msg: "ok"} if notifications.empty?
 
@@ -94,7 +105,37 @@ module Notify
       next_unsent = notifications[sent_count]?
 
       last_read_at = next_unsent.try(&.updated_at) || fetched_at
-      @github_repo.notification_to_read last_read_at
+
+      unless @owner_filter.active?
+        @github_repo.notification_to_read last_read_at
+        return
+      end
+
+      mark_read_by_repository notifications.first(sent_count), last_read_at
+    end
+
+    # 送信済みの通知があるリポジトリごとに既読化する。owner で絞り込んでいるときは、
+    # 対象外の owner の通知を未読のまま残すため、アカウント全体の既読化を使わない。
+    #
+    # 境界の選び方は全体の既読化と変わらない。絞り込みは owner 単位なので、
+    # 対象リポジトリの通知はすべて notifications に含まれ、境界より前に更新された
+    # ものは送信済みである。未送信だけのリポジトリには既読化する通知が無いので
+    # 呼ばない。
+    #
+    # 送信済みの全リポジトリを毎回呼ぶのは、前回の境界と同時刻で未読に残った
+    # 送信済み通知を、境界が進んだ時点で既読にするため。
+    private def mark_read_by_repository(sent : Array(Github::Notification), last_read_at : Time)
+      names = sent.compact_map do |item|
+        name = item.repository.full_name.try(&.presence)
+        # full_name が無いと API のパスを作れない。GitHub の応答には必ず含まれるので、
+        # 止めずにログへ残す。
+        Serverless::Lambda.print_log "notification without repository full_name; cannot mark as read" unless name
+        name
+      end
+
+      names.uniq.each do |name|
+        @github_repo.repository_notifications_to_read name, last_read_at
+      end
     end
   end
 end
