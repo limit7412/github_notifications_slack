@@ -1,4 +1,5 @@
 require "./runtime/lambda"
+require "./github/owner_filter"
 require "./github/repository"
 require "./github/usecase"
 require "./notify/usecase"
@@ -15,6 +16,8 @@ NOTIFY_MODE       = ENV["NOTIFY_MODE"]? || "slack"
 APP_ENV           = ENV["ENV"]
 # メンションの対象から外すラベル名（カンマ区切り）。未設定なら何も外さない。
 EXCLUDE_LABELS = Github::Usecase.parse_labels ENV["EXCLUDE_LABELS"]?
+# 通知の対象にする owner / 対象から外す owner（カンマ区切り）。未設定なら絞り込まない。
+OWNER_FILTER = Github::OwnerFilter.parse ENV["INCLUDE_OWNERS"]?, ENV["EXCLUDE_OWNERS"]?
 
 # NOTIFY_MODE に応じて送信先アダプタを生成する。
 # 未設定時は既定の slack だが、想定外の値（typo 等）は起動時に例外にして
@@ -40,6 +43,7 @@ notify_uc = Notify::Usecase.new(
   github_repo,
   Github::Usecase.new(github_repo, EXCLUDE_LABELS),
   build_poster(WEBHOOK_URL),
+  OWNER_FILTER,
 )
 error_uc = Error::Usecase.new(
   build_poster(ALERT_WEBHOOK_URL),

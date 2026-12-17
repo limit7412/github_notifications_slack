@@ -6,11 +6,12 @@ require "../../src/notify/usecase"
 
 # updated_at だけを差し替えられる通知を組み立てる。
 # reason は投稿の区切り（issue #120）、title は送信順の確認に使う。
-private def notif(updated_at : String, reason = "subscribed", title = "title")
+# repo（owner/name）は owner による絞り込みとリポジトリ単位の既読化の確認に使う。
+private def notif(updated_at : String, reason = "subscribed", title = "title", repo = "octocat/hello")
   Github::Notification.from_json({
     reason:     reason,
     subject:    {type: "Issue", title: title},
-    repository: {owner: {login: "octocat"}},
+    repository: {full_name: repo, owner: {login: repo.split('/').first}},
     updated_at: updated_at,
   }.to_json)
 end
@@ -23,6 +24,8 @@ end
 # ショット（before）を記録するリポジトリ。
 private class FakeNotificationRepo < Github::NotificationRepository
   getter read_calls = [] of Time?
+  # リポジトリ単位の既読化呼び出し（リポジトリ名と境界）。
+  getter repo_read_calls = [] of {String, Time}
   getter before_arg : Time?
 
   # raise_read_after 回目の既読化呼び出しで例外を投げ、既読化失敗を再現する。
@@ -42,6 +45,13 @@ private class FakeNotificationRepo < Github::NotificationRepository
   def notification_to_read(last_read_at : Time? = nil)
     @read_calls << last_read_at
     if (limit = @raise_read_after) && @read_calls.size >= limit
+      raise "read failed"
+    end
+  end
+
+  def repository_notifications_to_read(full_name : String, last_read_at : Time)
+    @repo_read_calls << {full_name, last_read_at}
+    if (limit = @raise_read_after) && @repo_read_calls.size >= limit
       raise "read failed"
     end
   end
@@ -82,9 +92,9 @@ private class RecordingPoster < Notify::PostRepository
   end
 end
 
-private def run(notifications, poster, &)
+private def run(notifications, poster, owner_filter = Github::OwnerFilter.new, &)
   repo = FakeNotificationRepo.new notifications
-  usecase = Notify::Usecase.new repo, Github::Usecase.new(repo), poster
+  usecase = Notify::Usecase.new repo, Github::Usecase.new(repo), poster, owner_filter
   yield usecase
   repo
 end
@@ -219,6 +229,94 @@ describe Notify::Usecase do
       expect_raises(Exception, "read failed") { usecase.check_notifications }
 
       # 2 チャンク送信後の既読化で失敗 → 3 チャンク目は送信されない。
+      poster.sent_chunks.should eq 2
+    end
+
+    # owner による絞り込み（INCLUDE_OWNERS / EXCLUDE_OWNERS）。対象外の通知は
+    # 送らず、未読のまま残すためにリポジトリ単位で既読化する。
+
+    it "絞り込みが無ければリポジトリ単位の既読化を使わない" do
+      notifications = [notif("2026-01-01T00:00:01Z", repo: "work/api")]
+      repo = run(notifications, RecordingPoster.new, &.check_notifications)
+
+      repo.read_calls.should eq [repo.before_arg]
+      repo.repo_read_calls.should be_empty
+    end
+
+    it "EXCLUDE_OWNERS の owner の通知は送らず、既読にもしない" do
+      notifications = [
+        notif("2026-01-01T00:00:01Z", title: "a", repo: "work/api"),
+        notif("2026-01-01T00:00:02Z", title: "b", repo: "octocat/hello"),
+        notif("2026-01-01T00:00:03Z", title: "c", repo: "Work/web"),
+      ]
+      poster = RecordingPoster.new
+      repo = run(notifications, poster, Github::OwnerFilter.parse(nil, "work"), &.check_notifications)
+
+      poster.posts.flat_map(&.map(&.title)).should eq ["b"]
+      # アカウント全体の既読化は対象外の通知まで既読にするので呼ばない。
+      repo.read_calls.should be_empty
+      repo.repo_read_calls.should eq [{"octocat/hello", repo.before_arg}]
+    end
+
+    it "INCLUDE_OWNERS の owner の通知だけを送り、そのリポジトリだけを既読にする" do
+      notifications = [
+        notif("2026-01-01T00:00:01Z", title: "a", repo: "work/api"),
+        notif("2026-01-01T00:00:02Z", title: "b", repo: "octocat/hello"),
+        notif("2026-01-01T00:00:03Z", title: "c", repo: "work/web"),
+        notif("2026-01-01T00:00:04Z", title: "d", repo: "work/api"),
+      ]
+      poster = RecordingPoster.new
+      repo = run(notifications, poster, Github::OwnerFilter.parse("work", nil), &.check_notifications)
+
+      poster.posts.flat_map(&.map(&.title)).should eq ["a", "c", "d"]
+      repo.read_calls.should be_empty
+      repo.repo_read_calls.should eq [{"work/api", repo.before_arg}, {"work/web", repo.before_arg}]
+    end
+
+    it "対象の通知が無ければ送信も既読化もしない" do
+      notifications = [notif("2026-01-01T00:00:01Z", repo: "work/api")]
+      poster = RecordingPoster.new
+      repo = run(notifications, poster, Github::OwnerFilter.parse(nil, "work"), &.check_notifications)
+
+      poster.posts.should be_empty
+      repo.read_calls.should be_empty
+      repo.repo_read_calls.should be_empty
+    end
+
+    it "分割送信では送信済みの通知があるリポジトリだけを、全体と同じ境界で既読にする" do
+      notifications = [
+        notif("2026-01-01T00:00:01Z", repo: "work/api"),
+        notif("2026-01-01T00:00:02Z", repo: "octocat/hello"),
+        notif("2026-01-01T00:00:03Z", repo: "work/web"),
+        notif("2026-01-01T00:00:04Z", repo: "work/api"),
+      ]
+      filter = Github::OwnerFilter.parse("work", nil)
+      repo = run(notifications, ChunkPoster.new([1, 1, 1]), filter, &.check_notifications)
+
+      # 対象は t(1) api、t(3) web、t(4) api。境界は未送信先頭の updated_at で、
+      # 最後だけ取得スナップショットになる。
+      snapshot = repo.before_arg.should_not be_nil
+      repo.repo_read_calls.should eq [
+        {"work/api", t(3)},
+        {"work/api", t(4)},
+        {"work/web", t(4)},
+        {"work/api", snapshot},
+        {"work/web", snapshot},
+      ]
+    end
+
+    it "リポジトリ単位の既読化に失敗したら後続チャンクの送信を止める" do
+      notifications = [
+        notif("2026-01-01T00:00:01Z", repo: "work/api"),
+        notif("2026-01-01T00:00:02Z", repo: "work/web"),
+        notif("2026-01-01T00:00:03Z", repo: "work/api"),
+      ]
+      poster = ChunkPoster.new([1, 1, 1])
+      repo = FakeNotificationRepo.new notifications, raise_read_after: 2
+      usecase = Notify::Usecase.new repo, Github::Usecase.new(repo), poster, Github::OwnerFilter.parse("work", nil)
+
+      expect_raises(Exception, "read failed") { usecase.check_notifications }
+
       poster.sent_chunks.should eq 2
     end
   end
