@@ -285,9 +285,29 @@ module Github
   class Repository
     include JSON::Serializable
 
+    # リポジトリ名（owner を含まない）。通知の payload にも含まれるが、参照するのは
+    # 未レビュー PR の集計で PR 一覧の API のパスを作るときだけである。
+    getter name : String?
     getter full_name : String?
     getter html_url : String?
     getter owner : User
+  end
+
+  class Organization
+    include JSON::Serializable
+
+    getter login : String = ""
+  end
+
+  class Team
+    include JSON::Serializable
+
+    getter slug : String = ""
+    # GET /user/teams の応答に含まれる所属 Organization。
+    # PR の requested_teams には含まれないため nil になりうる。
+    getter organization : Organization?
+    # ネストされたチームの親（直近の 1 階層だけ）。
+    getter parent : Team?
   end
 
   # 通知本文の取得結果。コメントが無いスレッドでは subject 本体（PR / Issue）を
@@ -355,11 +375,38 @@ module Github
     end
   end
 
-  # チェック状態の判定に使う PR 情報。head の SHA だけ参照する（issue #105）。
+  # PR の情報。チェック状態の判定では head の SHA だけを参照する（issue #105）。
+  # それ以外の項目は未レビュー PR の集計（Review::Usecase）が参照する。
+  # PR 1 件の取得と一覧の取得の両方をこのクラスで受ける。
   class PullRequest
     include JSON::Serializable
 
     getter head : Head
+    getter html_url : String = ""
+    getter title : String = ""
+    getter? draft : Bool = false
+    getter user : User?
+    getter assignees : Array(User) = [] of User
+    getter requested_reviewers : Array(User) = [] of User
+    getter requested_teams : Array(Team) = [] of Team
+    getter labels : Array(Labeled::Label) = [] of Labeled::Label
+    getter base : Base?
+
+    # names のいずれかのラベルが付いているか。names は小文字に揃えた集合を渡す。
+    def any_label?(names : Set(String)) : Bool
+      labels.any? { |label| names.includes? label.name.strip.downcase }
+    end
+
+    # PR が属するリポジトリの full_name。取れなければ空文字。
+    def repository_name : String
+      base.try(&.repo).try(&.full_name) || ""
+    end
+
+    class Base
+      include JSON::Serializable
+
+      getter repo : Repository?
+    end
 
     class Head
       include JSON::Serializable

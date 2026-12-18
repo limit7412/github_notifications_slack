@@ -12,6 +12,9 @@ module Notify
     # 送信後に一度だけ全件を yield する。
     abstract def send_messages(messages : Array(Message), & : Int32 ->)
 
+    # リンクを送信先の記法で書く。本文（Message#text）にリンクを埋め込むときに使う。
+    abstract def link(url : String, text : String) : String
+
     def send_messages(messages : Array(Message))
       send_messages(messages) { }
     end
