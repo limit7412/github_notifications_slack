@@ -98,6 +98,53 @@ describe Discord::Embed do
   end
 end
 
+describe Discord::Embed do
+  describe ".list_from_message" do
+    it "returns one embed for an ordinary message" do
+      embeds = Discord::Embed.list_from_message Notify::Message.new(title: "t", text: "body")
+
+      embeds.size.should eq 1
+      embeds[0].description.should eq "body"
+    end
+
+    it "returns no embed for a message with only a pretext" do
+      Discord::Embed.list_from_message(Notify::Message.new(pretext: "serif", color: "#ffffff")).should be_empty
+    end
+
+    # PR の一覧のような本文は、上限を超えても行を切り捨てない。
+    it "splits a text over the description limit by lines without dropping any" do
+      lines = Array.new(200) { |i| "line number #{i} " + "x" * 40 }
+      message = Notify::Message.new(
+        author_name: "author",
+        color: "#dc143c",
+        title: "reviewer",
+        text: lines.join('\n'),
+        footer: "footer",
+      )
+      embeds = Discord::Embed.list_from_message message
+
+      embeds.size.should be > 1
+      embeds.each { |embed| embed.description.as(String).size.should be <= Discord::DESCRIPTION_LIMIT }
+      embeds.flat_map(&.description.as(String).lines).should eq lines
+      embeds.map(&.color).uniq!.should eq [0xdc143c]
+      # タイトルと author は先頭、footer は末尾にだけ付く。
+      embeds.compact_map(&.title).should eq ["reviewer"]
+      embeds.first.author.should_not be_nil
+      embeds.compact_map(&.author).size.should eq 1
+      embeds.last.footer.should_not be_nil
+      embeds.compact_map(&.footer).size.should eq 1
+    end
+
+    it "truncates a single line longer than the description limit" do
+      message = Notify::Message.new(title: "t", text: "d" * (Discord::DESCRIPTION_LIMIT + 10))
+      embeds = Discord::Embed.list_from_message message
+
+      embeds.size.should eq 1
+      embeds[0].description.as(String).size.should eq Discord::DESCRIPTION_LIMIT
+    end
+  end
+end
+
 describe Discord::Post do
   describe ".build" do
     it "chunks messages into posts of at most 10 embeds" do
@@ -179,6 +226,57 @@ describe Discord::Post do
 
       parsed["embeds"].as_a.size.should eq 1
       parsed["embeds"][0]["title"].should eq "a"
+    end
+
+    # 未レビュー PR の集計は、先頭にセリフだけのメッセージを置く。
+    it "puts a pretext-only message in content without an embed" do
+      messages = [
+        Notify::Message.new(mention: true, pretext: "serif"),
+        Notify::Message.new(title: "reviewer", text: "line"),
+      ]
+      posts = Discord::Post.build(messages)
+
+      posts.size.should eq 1
+      posts[0].content.should eq "@everyone\nserif"
+      posts[0].embeds.map(&.title).should eq ["reviewer"]
+      posts[0].message_count.should eq 2
+    end
+
+    it "posts only the content when no message has an embed" do
+      posts = Discord::Post.build([Notify::Message.new(pretext: "serif")])
+
+      posts.size.should eq 1
+      posts[0].content.should eq "serif"
+      posts[0].embeds.should be_empty
+      posts[0].message_count.should eq 1
+    end
+
+    it "builds no post from a message with neither a pretext nor an embed" do
+      Discord::Post.build([Notify::Message.new]).should be_empty
+    end
+
+    it "counts each message in the post that holds its last embed" do
+      long = Array.new(300) { |i| "line number #{i} " + "x" * 40 }.join('\n')
+      messages = [
+        Notify::Message.new(pretext: "serif"),
+        Notify::Message.new(title: "long", text: long),
+        Notify::Message.new(title: "short"),
+      ]
+      posts = Discord::Post.build(messages)
+
+      posts.size.should be > 1
+      posts.sum(&.message_count).should eq 3
+      posts.first.message_count.should eq 1
+      posts.each do |post|
+        post.embeds.size.should be <= Discord::EMBEDS_PER_MESSAGE
+        post.embeds.sum(&.char_count).should be <= Discord::TOTAL_CHARS_LIMIT
+      end
+    end
+
+    it "does not serialize the message count" do
+      parsed = JSON.parse(Discord::Post.build([Notify::Message.new(title: "a")])[0].to_json)
+
+      parsed.as_h.has_key?("message_count").should be_false
     end
   end
 end

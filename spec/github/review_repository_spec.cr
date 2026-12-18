@@ -1,6 +1,8 @@
 require "../spec_helper"
 require "http/server"
-require "../../src/review/repository"
+require "../../src/github/repository"
+
+Log.setup(:none)
 
 # GitHub API を模したローカルの HTTP サーバー。受け取ったリクエストを記録し、
 # ブロックが返す {ステータス, 本文} を応答にする。
@@ -32,7 +34,7 @@ end
 private def with_api(handler : HTTP::Request -> {Int32, String}, &)
   api = FakeApi.new(&handler)
   begin
-    yield api, Review::GithubRepository.new("secret", api.uri)
+    yield api, Github::NotificationRepository.new("secret", api.uri)
   ensure
     api.close
   end
@@ -45,11 +47,11 @@ private def paged_repos(total : Int32)
     per_page = params["per_page"].to_i
     offset = (params["page"].to_i - 1) * per_page
     count = (total - offset).clamp(0, per_page)
-    {200, Array.new(count) { |i| {name: "repo#{offset + i}", full_name: "octo/repo#{offset + i}"} }.to_json}
+    {200, Array.new(count) { |i| {name: "repo#{offset + i}", full_name: "octo/repo#{offset + i}", owner: {login: "octo"}} }.to_json}
   end
 end
 
-describe Review::GithubRepository do
+describe Github::NotificationRepository do
   it "sends the token and reads the authenticated user" do
     handler = ->(_request : HTTP::Request) { {200, %({"login": "alice"})} }
 
@@ -63,7 +65,7 @@ describe Review::GithubRepository do
 
   it "follows pages until a page is shorter than per_page" do
     with_api(paged_repos(250)) do |api, repo|
-      repos = repo.find_team_repos "octo", "backend"
+      repos = repo.find_team_repositories "octo", "backend"
 
       repos.size.should eq 250
       repos.last.full_name.should eq "octo/repo249"
@@ -76,14 +78,14 @@ describe Review::GithubRepository do
   # 件数がちょうど per_page の倍数のときは、次の空ページで取得が終わる。
   it "requests one more page when the total is a multiple of per_page" do
     with_api(paged_repos(100)) do |api, repo|
-      repo.find_team_repos("octo", "backend").size.should eq 100
+      repo.find_team_repositories("octo", "backend").size.should eq 100
       api.requests.size.should eq 2
     end
   end
 
   it "keeps affiliation=owner when paging the owned repositories" do
     with_api(paged_repos(1)) do |api, repo|
-      repo.find_owned_repos.size.should eq 1
+      repo.find_owned_repositories.size.should eq 1
 
       params = api.requests.first.query_params
       api.requests.first.path.should eq "/user/repos"
@@ -93,10 +95,10 @@ describe Review::GithubRepository do
   end
 
   it "requests the pulls of a repository" do
-    handler = ->(_request : HTTP::Request) { {200, %([{"title": "t"}])} }
+    handler = ->(_request : HTTP::Request) { {200, %([{"title": "t", "head": {"sha": "abc"}}])} }
 
     with_api(handler) do |api, repo|
-      repo.find_pulls("octo", "repo").map(&.title).should eq ["t"]
+      repo.find_pull_requests("octo", "repo").map(&.title).should eq ["t"]
       api.requests.first.path.should eq "/repos/octo/repo/pulls"
     end
   end
