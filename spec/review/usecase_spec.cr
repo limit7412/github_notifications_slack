@@ -102,7 +102,7 @@ private class FakeGithub < Github::NotificationRepository
   end
 end
 
-private class FakeHoliday < Review::Holiday
+private class FakeHoliday < Holiday::Usecase
   def initialize(@holiday : Bool = false)
     super()
   end

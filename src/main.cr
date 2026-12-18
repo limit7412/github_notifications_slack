@@ -7,6 +7,7 @@ require "./notify/repository"
 require "./slack/repository"
 require "./discord/repository"
 require "./error/usecase"
+require "./holiday/usecase"
 require "./review/usecase"
 
 # 1 つのバイナリを 2 つの関数で使う。serverless.yml の handler（_HANDLER）で
@@ -84,7 +85,7 @@ when REVIEW_HANDLER
 
   review_uc = Review::Usecase.new(
     Github::NotificationRepository.new(review_token),
-    Review::Holiday.new,
+    Holiday::Usecase.new,
     build_poster(review_webhook_url),
     OWNER_FILTER,
     review_exclude_labels,
