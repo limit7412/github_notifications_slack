@@ -2,6 +2,7 @@
 [![serverless](https://github.com/limit7412/github_notifications_slack/actions/workflows/serverless-prod.yml/badge.svg?branch=master)](https://github.com/limit7412/github_notifications_slack/actions/workflows/serverless-prod.yml)
 
   - githubのアカウントの通知をslack / discordで流したい
+  - 未レビューのPRを1日1回まとめてslack / discordに流したい（旧 no_review_notifications_slack）
   - crystal
   - aws lambda
   - serverless framework
@@ -15,7 +16,23 @@ EXCLUDE_LABELS: <メンションの対象から外すラベル名（カンマ区
 INCLUDE_OWNERS: <通知の対象にする owner（カンマ区切り。省略時はすべて対象）>
 EXCLUDE_OWNERS: <通知の対象から外す owner（カンマ区切り。省略時は外さない）>
 ENV: <環境名>
+REVIEW_GITHUB_TOKEN: <未レビュー PR の集計に使う token（省略時は GITHUB_TOKEN）>
+REVIEW_WEBHOOK_URL: <未レビュー PR の通知用webhook（省略時は WEBHOOK_URL）>
+REVIEW_EXCLUDE_LABELS: <未レビュー PR の通知から外すラベル名（カンマ区切り。省略時は外さない）>
 ```
+
+## 関数
+
+1 つのバイナリを 2 つの Lambda 関数で使う。どちらの処理を動かすかは `serverless.yml` の `handler` で決まる。
+
+| 関数 | 処理 | スケジュール |
+| --- | --- | --- |
+| `github_notifications_slack` | 未読の通知を転送し、既読にする | 毎分 |
+| `no_review_notifications_slack` | 未レビューの PR を集計して通知する | 毎日 17:00（日本時間） |
+
+`REVIEW_` で始まる変数は `no_review_notifications_slack` だけが読む。
+`EXCLUDE_LABELS` は `github_notifications_slack` だけが読む。
+それ以外の変数は両方の関数が読む。
 
 ## 通知先の切り替え
 
@@ -92,3 +109,43 @@ EXCLUDE_OWNERS: my-company
 
 CI の状態でメンションが抑止された PR も、メンション対象の投稿に入る。
 `EXCLUDE_LABELS` のラベルが付いた通知は、メンション対象以外の投稿に入る。
+
+## 未レビュー PR の集計
+
+`no_review_notifications_slack` は、トークンの持ち主に関係する open な PR を集めて 1 つの通知にまとめる。
+調べるリポジトリは、本人が所有するもの（private を含む）と、所属するチームがアクセスできるものである。
+チームは親チームも根まで辿る。親チーム宛てのレビュー依頼は子チームのメンバーにも届くため。
+
+PR は次の 3 区分に分けて載せる。
+
+| 区分 | 条件 |
+| --- | --- |
+| reviewer | 本人が個人としてレビュアーに指名されている |
+| reviewer(team) | 本人の所属チームがレビュアーに指名されている |
+| assign | 本人が assignee に指定されている |
+
+draft の PR と、`REVIEW_EXCLUDE_LABELS` のラベルが付いた PR は載せない。
+`INCLUDE_OWNERS` / `EXCLUDE_OWNERS` は、通知の転送と同じ規則でリポジトリの owner に適用する。
+対象外の owner には、PR を取得する API も呼ばない。
+
+メンション（Slack は `@channel`、Discord は `@everyone`）は、他人が作成した PR のレビュー依頼が残っていて、かつ休日でないときだけ付ける。
+休日は土日と国民の祝日で、祝日は [Holidays JP API](https://holidays-jp.github.io/) から取得する。
+祝日を取得できなかった日は平日として扱い、通知は止めない。
+
+載せる PR が 1 件も無い日は、無いことだけを伝える通知を送る。
+
+### トークンの権限
+
+集計に使う token（classic）には `repo` スコープを付ける。
+`repo` が無いと private リポジトリは一覧に含まれず、その PR は通知に載らない（エラーにはならない）。
+通知の転送と同じ token を使う場合は、`notifications` と合わせて 1 つの token に付ける。
+別の token にする場合は `REVIEW_GITHUB_TOKEN` に設定する。
+
+### スケジュールの有効化
+
+スケジュールは `serverless.yml` の `custom.reviewScheduleEnabled` に `true` と書いたステージでだけ有効になる。
+無効なステージでも関数はデプロイされるので、手動で実行して投稿を確認できる。
+
+```shell
+aws lambda invoke --function-name github-notifications-slack-<stage>-no_review_notifications_slack /dev/stdout
+```
