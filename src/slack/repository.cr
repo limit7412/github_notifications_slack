@@ -20,5 +20,9 @@ module Slack
       @webhook.post Post.build(messages).to_json
       yield messages.size
     end
+
+    def link(url : String, text : String) : String
+      "<#{url}|#{text}>"
+    end
   end
 end

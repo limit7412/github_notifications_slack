@@ -44,4 +44,10 @@ describe Slack::PostRepository do
       sent.should be_empty
     end
   end
+
+  describe "#link" do
+    it "writes a link in the Slack notation" do
+      Slack::PostRepository.new(RecordingClient.new).link("https://example.com", "text").should eq "<https://example.com|text>"
+    end
+  end
 end

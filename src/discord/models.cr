@@ -21,8 +21,13 @@ module Discord
 
     getter content : String?
     getter embeds : Array(Embed)
+    # この投稿で送り終わるメッセージの件数。送信済みの件数を数えるために持ち、
+    # Discord へは送らない。メッセージと embed は 1 対 1 とは限らない。本文だけの
+    # メッセージは embed を持たず、長い本文のメッセージは複数の embed に分かれる。
+    @[JSON::Field(ignore: true)]
+    getter message_count : Int32 = 0
 
-    def initialize(@embeds, @content = nil)
+    def initialize(@embeds, @content = nil, @message_count = 0)
     end
 
     # 中立メッセージ列を Discord の投稿単位へ分割して組み立てる。
@@ -34,28 +39,35 @@ module Discord
       pretexts = [] of String
       chunk_chars = 0
       mention = false
+      count = 0
 
       flush = -> do
-        return if chunk.empty?
-        posts << Post.new(chunk, build_content(pretexts, mention))
+        content = build_content(pretexts, mention)
+        # embed も content も無い投稿は Discord に弾かれるので作らない。
+        return if chunk.empty? && content.nil?
+        posts << Post.new(chunk, content, count)
         chunk = [] of Embed
         pretexts = [] of String
         chunk_chars = 0
         mention = false
+        count = 0
       end
 
       messages.each do |message|
-        embed = Embed.from_message(message)
-        size = embed.char_count
-        if !chunk.empty? && (chunk.size >= EMBEDS_PER_MESSAGE || chunk_chars + size > TOTAL_CHARS_LIMIT)
-          flush.call
+        Embed.list_from_message(message).each do |embed|
+          size = embed.char_count
+          if !chunk.empty? && (chunk.size >= EMBEDS_PER_MESSAGE || chunk_chars + size > TOTAL_CHARS_LIMIT)
+            flush.call
+          end
+          chunk << embed
+          chunk_chars += size
         end
-        chunk << embed
-        chunk_chars += size
         if pretext = message.pretext.try(&.presence)
           pretexts << pretext
         end
         mention = true if message.mention?
+        # メッセージの最後の embed が入った投稿で、そのメッセージを数える。
+        count += 1
       end
       flush.call
 
@@ -102,6 +114,61 @@ module Discord
       [title, description, author.try(&.name), footer.try(&.text)]
         .compact
         .sum(&.size)
+    end
+
+    # 表示する中身が無いか。Discord は中身の無い embed を弾く。
+    def blank? : Bool
+      title.nil? && description.nil? && author.nil? && footer.nil?
+    end
+
+    # メッセージ 1 件を embed にする。通常は 1 つだが、次の場合は数が変わる。
+    # - セリフ（pretext）だけのメッセージは、embed にする中身が無いので 0 個。
+    #   セリフは Post の content 側に出る。
+    # - 本文が description の上限を超えるメッセージは、行単位で複数に分ける。
+    #   PR の一覧のように各行が独立した本文を、途中で切り捨てないためである。
+    #   タイトルと author は先頭、footer は末尾の embed にだけ付ける。
+    def self.list_from_message(message : Notify::Message) : Array(Embed)
+      embed = from_message message
+      return [] of Embed if embed.blank?
+
+      text = message.text.try(&.presence)
+      return [embed] if text.nil? || text.size <= DESCRIPTION_LIMIT
+
+      descriptions = split_lines text
+      descriptions.map_with_index do |description, index|
+        first = index.zero?
+        last = index == descriptions.size - 1
+        Embed.new(
+          title: first ? embed.title : nil,
+          url: first ? embed.url : nil,
+          description: description,
+          color: embed.color,
+          author: first ? embed.author : nil,
+          footer: last ? embed.footer : nil,
+        )
+      end
+    end
+
+    # 行を改行でつないだときに description の上限を超えないよう、複数にまとめる。
+    # 1 行だけで上限を超える場合は、その行を切り詰める。
+    private def self.split_lines(text : String) : Array(String)
+      chunks = [] of String
+      current = ""
+
+      text.each_line do |raw|
+        line = Discord.truncate raw, DESCRIPTION_LIMIT
+        if current.empty?
+          current = line
+        elsif current.size + 1 + line.size <= DESCRIPTION_LIMIT
+          current = "#{current}\n#{line}"
+        else
+          chunks << current
+          current = line
+        end
+      end
+
+      chunks << current unless current.empty?
+      chunks
     end
 
     def self.from_message(message : Notify::Message) : Embed

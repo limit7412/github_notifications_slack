@@ -8,7 +8,6 @@ require "./slack/repository"
 require "./discord/repository"
 require "./error/usecase"
 require "./review/usecase"
-require "./webhook/client"
 
 # 1 つのバイナリを 2 つの関数で使う。serverless.yml の handler（_HANDLER）で
 # どちらの処理を動かすかが決まる。
@@ -35,18 +34,6 @@ def build_poster(url : String) : Notify::PostRepository
     Slack::PostRepository.new(url)
   when "discord"
     Discord::PostRepository.new(url)
-  else
-    raise %(Unknown NOTIFY_MODE: #{NOTIFY_MODE.inspect} (expected "slack" or "discord"))
-  end
-end
-
-# 未レビュー PR の通知の送信先。NOTIFY_MODE の扱いは build_poster と同じ。
-def build_review_poster(url : String) : Review::Poster
-  case NOTIFY_MODE
-  when "slack"
-    Review::SlackPoster.new Webhook::Client.new("slack", url)
-  when "discord"
-    Review::DiscordPoster.new Webhook::Client.new("discord", url)
   else
     raise %(Unknown NOTIFY_MODE: #{NOTIFY_MODE.inspect} (expected "slack" or "discord"))
   end
@@ -96,9 +83,9 @@ when REVIEW_HANDLER
   review_exclude_labels = Github::Usecase.parse_labels ENV["REVIEW_EXCLUDE_LABELS"]?
 
   review_uc = Review::Usecase.new(
-    Review::GithubRepository.new(review_token),
+    Github::NotificationRepository.new(review_token),
     Review::Holiday.new,
-    build_review_poster(review_webhook_url),
+    build_poster(review_webhook_url),
     OWNER_FILTER,
     review_exclude_labels,
   )

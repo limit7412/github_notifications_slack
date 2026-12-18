@@ -74,6 +74,10 @@ private class ChunkPoster < Notify::PostRepository
       yield sent
     end
   end
+
+  def link(url : String, text : String) : String
+    text
+  end
 end
 
 # send_messages の呼び出しごとに、受け取ったメッセージを 1 投稿ぶんとして記録する。
@@ -89,6 +93,10 @@ private class RecordingPoster < Notify::PostRepository
     raise "send failed" if @fail_at == @posts.size
     @posts << messages
     yield messages.size
+  end
+
+  def link(url : String, text : String) : String
+    text
   end
 end
 
