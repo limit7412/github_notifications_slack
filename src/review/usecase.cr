@@ -1,9 +1,9 @@
 require "../github/owner_filter"
 require "../github/repository"
+require "../holiday/usecase"
 require "../notify/models"
 require "../notify/repository"
 require "../runtime/lambda"
-require "./holiday"
 
 module Review
   # 認証ユーザーに関係する open な PR を、区分ごとに持つ。
@@ -33,7 +33,7 @@ module Review
     # exclude_labels は通知から外す PR のラベル名（小文字に揃えた集合）。
     def initialize(
       @github : Github::NotificationRepository,
-      @holiday : Holiday,
+      @holiday : Holiday::Usecase,
       @poster : Notify::PostRepository,
       @owner_filter : Github::OwnerFilter = Github::OwnerFilter.new,
       @exclude_labels : Set(String) = Set(String).new,
