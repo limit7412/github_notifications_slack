@@ -1,6 +1,8 @@
 # github_notifications_slack
 [![serverless](https://github.com/limit7412/github_notifications_slack/actions/workflows/serverless-prod.yml/badge.svg?branch=master)](https://github.com/limit7412/github_notifications_slack/actions/workflows/serverless-prod.yml)
 
+日本語 | [English](README.en.md)
+
   - githubのアカウントの通知をslack / discordで流したい
   - 未レビューのPRを1日1回まとめてslack / discordに流したい（旧 no_review_notifications_slack）
   - crystal
