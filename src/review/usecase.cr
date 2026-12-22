@@ -48,8 +48,8 @@ module Review
       user_name = @github.find_authenticated_user.login.try(&.presence)
       raise "authenticated user has no login" unless user_name
 
-      repos, team_slugs = find_repos
-      pulls = Usecase.classify find_pulls(repos), user_name, team_slugs, @exclude_labels
+      repos, team_keys = find_repos
+      pulls = Usecase.classify find_pulls(repos), user_name, team_keys, @exclude_labels
       Serverless::Lambda.print_log "review pulls: repos=#{repos.size} assign=#{pulls.assign.size} reviewer=#{pulls.reviewer.size} team_reviewer=#{pulls.team_reviewer.size}"
 
       @poster.send_messages Usecase.build_messages(user_name, holiday, pulls, @poster)
@@ -57,8 +57,8 @@ module Review
       {msg: "ok"}
     end
 
-    # PR を調べるリポジトリと、本人が所属するチームの slug を返す。
-    private def find_repos : {Array(Github::Repository), Array(String)}
+    # PR を調べるリポジトリと、本人が所属するチームのキー（team_key）を返す。
+    private def find_repos : {Array(Github::Repository), Set(String)}
       user_repos = @github.find_owned_repositories
 
       # 直接所属するチームに加えて、親チームも対象にする。親チーム宛てのレビュー依頼は
@@ -78,7 +78,7 @@ module Review
       # リポジトリが重なるので、full_name で一意にする。
       repos = Usecase.filter_by_owner (user_repos + team_repos).uniq(&.full_name), @owner_filter
 
-      {repos, teams.map { |(_, team)| team.slug }.uniq!}
+      {repos, teams.map { |(org, team)| Usecase.team_key org, team.slug }.to_set}
     end
 
     # チームとその祖先を、所属 Organization の login と組にして返す。
@@ -119,18 +119,34 @@ module Review
       end
     end
 
+    # チームを Organization と slug の組で識別するキー。
+    #
+    # slug は Organization の中でしか一意でない。slug だけで照合すると、別の
+    # Organization にある同名のチームへの依頼まで本人宛てとして拾ってしまう。
+    # login と slug は大文字と小文字を区別しないので、小文字に揃える。
+    def self.team_key(org : String, slug : String) : String
+      "#{org.downcase}/#{slug.downcase}"
+    end
+
     # PR を区分に振り分ける。
+    #
+    # team_keys は本人が所属するチームの team_key の集合。レビューを依頼された
+    # チームは PR のリポジトリと同じ Organization に属するので、リポジトリの owner と
+    # 組にして照合する。owner が分からない PR はチーム宛ての区分に入れない。
     #
     # draft の PR はレビューを依頼する段階にないので外す。除外ラベルの付いた PR も
     # 同じ位置で外す。自動マージされる PR のように、人のレビューを待っていないものを
     # 通知に載せないためである。振り分ける前に外すので、どの区分にも適用される。
-    def self.classify(pulls : Array(Github::PullRequest), user_name : String, team_slugs : Array(String), exclude_labels : Set(String)) : Pulls
+    def self.classify(pulls : Array(Github::PullRequest), user_name : String, team_keys : Set(String), exclude_labels : Set(String)) : Pulls
       targets = pulls.reject { |pull| pull.draft? || pull.any_label?(exclude_labels) }
 
       Pulls.new(
         assign: targets.select(&.assignees.any? { |user| user.login == user_name }),
         reviewer: targets.select(&.requested_reviewers.any? { |user| user.login == user_name }),
-        team_reviewer: targets.select(&.requested_teams.any? { |team| team_slugs.includes? team.slug }),
+        team_reviewer: targets.select do |pull|
+          owner = pull.repository_owner
+          !owner.empty? && pull.requested_teams.any? { |team| team_keys.includes? team_key(owner, team.slug) }
+        end,
       )
     end
 

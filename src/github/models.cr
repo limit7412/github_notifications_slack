@@ -405,6 +405,11 @@ module Github
       base.try(&.repo).try(&.full_name) || ""
     end
 
+    # PR が属するリポジトリの owner の login。取れなければ空文字。
+    def repository_owner : String
+      base.try(&.repo).try(&.owner.login) || ""
+    end
+
     class Base
       include JSON::Serializable
 

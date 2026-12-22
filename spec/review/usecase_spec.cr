@@ -179,7 +179,7 @@ describe Review::Usecase do
         pull("other", assignees: ["you"], reviewers: ["you"], teams: ["frontend"]),
       ]
 
-      result = Review::Usecase.classify all, "me", ["backend"], Set(String).new
+      result = Review::Usecase.classify all, "me", Set{"octo/backend"}, Set(String).new
 
       result.assign.map(&.title).should eq ["assigned"]
       result.reviewer.map(&.title).should eq ["requested"]
@@ -189,16 +189,35 @@ describe Review::Usecase do
     it "puts a pull in every section it matches" do
       all = [pull("both", assignees: ["me"], reviewers: ["me"])]
 
-      result = Review::Usecase.classify all, "me", ([] of String), Set(String).new
+      result = Review::Usecase.classify all, "me", Set(String).new, Set(String).new
 
       result.assign.size.should eq 1
       result.reviewer.size.should eq 1
     end
 
+    it "does not match a team with the same slug in another organization" do
+      all = [
+        pull("mine", teams: ["backend"], repo_name: "org-a/repo"),
+        pull("theirs", teams: ["backend"], repo_name: "org-b/repo"),
+      ]
+
+      result = Review::Usecase.classify all, "me", Set{Review::Usecase.team_key("org-a", "backend")}, Set(String).new
+
+      result.team_reviewer.map(&.title).should eq ["mine"]
+    end
+
+    it "matches the organization and slug case-insensitively" do
+      all = [pull("team", teams: ["Backend"], repo_name: "Org-A/repo")]
+
+      result = Review::Usecase.classify all, "me", Set{Review::Usecase.team_key("org-a", "backend")}, Set(String).new
+
+      result.team_reviewer.map(&.title).should eq ["team"]
+    end
+
     it "drops drafts from every section" do
       all = [pull("draft", assignees: ["me"], reviewers: ["me"], teams: ["backend"], draft: true)]
 
-      Review::Usecase.classify(all, "me", ["backend"], Set(String).new).empty?.should be_true
+      Review::Usecase.classify(all, "me", Set{"octo/backend"}, Set(String).new).empty?.should be_true
     end
 
     it "drops pulls with an excluded label from every section" do
@@ -207,7 +226,7 @@ describe Review::Usecase do
         pull("manual", reviewers: ["me"], labels: ["bug"]),
       ]
 
-      result = Review::Usecase.classify all, "me", ["backend"], Set{"automerge"}
+      result = Review::Usecase.classify all, "me", Set{"octo/backend"}, Set{"automerge"}
 
       result.assign.should be_empty
       result.reviewer.map(&.title).should eq ["manual"]
