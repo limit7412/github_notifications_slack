@@ -12,6 +12,8 @@ ALERT_WEBHOOK_URL: <アラート用webhook>
 GITHUB_TOKEN: <token>
 NOTIFY_MODE: <slack | discord（省略時 slack）>
 EXCLUDE_LABELS: <メンションの対象から外すラベル名（カンマ区切り。省略時は外さない）>
+INCLUDE_OWNERS: <通知の対象にする owner（カンマ区切り。省略時はすべて対象）>
+EXCLUDE_OWNERS: <通知の対象から外す owner（カンマ区切り。省略時は外さない）>
 ENV: <環境名>
 ```
 
@@ -50,6 +52,40 @@ EXCLUDE_LABELS: automerge,dependencies
 通知の payload にラベルは含まれないので、指定した場合は mention 系 reason の PR / Issue の通知
 1 件につき API 呼び出しが 1 回増える。
 ラベルを取得できなかった通知は、メンションの対象から外さない。
+
+## owner による通知の絞り込み
+
+`INCLUDE_OWNERS` と `EXCLUDE_OWNERS` で、通知するリポジトリを owner 単位で絞り込める。
+owner は Organization またはユーザーの login で、個人のリポジトリも所有者の login で判定する。
+業務用の Organization だけを通知する関数と、それ以外を通知する関数とに分けて運用するための設定。
+
+```
+# 業務用: この Organization の通知だけを送る
+INCLUDE_OWNERS: my-company
+
+# 個人用: この Organization の通知を送らない
+EXCLUDE_OWNERS: my-company
+```
+
+- `INCLUDE_OWNERS` を指定すると、挙げた owner の通知だけを送る。
+- `EXCLUDE_OWNERS` に挙げた owner の通知は送らない。
+- 両方に同じ owner を書いた場合は除外を優先する。
+- カンマ区切りで複数指定でき、大文字小文字は区別しない。
+- どちらも省略した場合は絞り込まず、挙動は従来と変わらない。
+
+対象外にした通知は既読にせず、未読のまま残す。
+同じ GitHub アカウントの通知を複数の関数で分け合えるようにするため。
+対象外の通知をどの関数も送らない場合は、GitHub 上で未読が溜まり続ける。
+
+未読の取得は owner で絞れないため、対象外の通知も含めて全件を取得してから絞り込む。
+取得できるのは 2,000 件（50 件 × 40 ページ）までで、未読がそれ以上あると、その実行は何も送らない。
+したがって対象外の未読が 2,000 件に達すると、対象の owner の通知も届かなくなる。
+このときアラートは出ず、ログに `reached MAX_PAGES` が残るだけである。
+対象外の通知を別の関数で送るか GitHub 上で既読にして、未読を 2,000 件未満に保つ必要がある。
+
+どちらかを指定すると、既読化はアカウント全体（`PUT /notifications`）ではなく、
+送信した通知のあるリポジトリごと（`PUT /repos/{owner}/{repo}/notifications`）に行う。
+1 回の実行での API 呼び出しは、投稿の数とリポジトリの数に応じて増える。
 
 ## 投稿の分割
 

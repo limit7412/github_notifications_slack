@@ -71,6 +71,41 @@ end
 
 private BEFORE = Time.utc(2026, 7, 15)
 
+# 既読化 API を模したローカルの HTTP サーバー。受け取ったリクエストを記録し、
+# 指定したステータスを返す。
+private class FakeReadApi
+  getter requests = [] of {String, String, String?, String}
+
+  def initialize(status : Int32)
+    @server = HTTP::Server.new do |context|
+      request = context.request
+      body = request.body.try(&.gets_to_end) || ""
+      @requests << {request.method, request.path, request.headers["Content-Type"]?, body}
+      context.response.status_code = status
+    end
+    @address = @server.bind_tcp "127.0.0.1", 0
+    spawn { @server.listen }
+    Fiber.yield
+  end
+
+  def uri : URI
+    URI.parse "http://#{@address}"
+  end
+
+  def close
+    @server.close
+  end
+end
+
+private def with_read_api(status : Int32, &)
+  api = FakeReadApi.new(status)
+  begin
+    yield api, Github::NotificationRepository.new("token", api.uri)
+  ensure
+    api.close
+  end
+end
+
 describe Github::NotificationRepository do
   describe "#find_notifications_unread" do
     it "requests the documented maximum page size" do
@@ -152,6 +187,29 @@ describe Github::NotificationRepository do
       limit = Github::NotificationRepository::PER_PAGE * Github::NotificationRepository::MAX_PAGES
       with_api(unread: limit - 1) do |_api, repo|
         repo.find_notifications_unread(BEFORE).size.should eq limit - 1
+      end
+    end
+  end
+
+  describe "#repository_notifications_to_read" do
+    it "リポジトリ単位のエンドポイントへ last_read_at を送る" do
+      with_read_api(status: 202) do |api, repo|
+        repo.repository_notifications_to_read "octo-org/hello", Time.utc(2026, 7, 14, 1, 2, 3)
+
+        api.requests.should eq [{
+          "PUT",
+          "/repos/octo-org/hello/notifications",
+          "application/json",
+          %({"last_read_at":"2026-07-14T01:02:03Z"}),
+        }]
+      end
+    end
+
+    it "失敗の応答なら例外にする" do
+      with_read_api(status: 500) do |_api, repo|
+        expect_raises(Exception, "repository notifications read api returned 500 for octo-org/hello") do
+          repo.repository_notifications_to_read "octo-org/hello", BEFORE
+        end
       end
     end
   end
