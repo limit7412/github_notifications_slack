@@ -9,11 +9,10 @@ custom:
   # ステージ。ここに無いステージでは関数だけがデプロイされ、EventBridge のルールは
   # 無効になる。
   #
-  # prod も false にしてあるのは、旧リポジトリ（limit7412/no_review_notifications_slack）の
-  # 関数が同じ時刻に動いているためである。両方を有効にすると同じ通知が 2 回届く。
-  # 旧リポジトリ側のスケジュールを止めるのと合わせて true にする。
+  # 旧リポジトリ（limit7412/no_review_notifications_slack）のスタックは削除済みで、
+  # 同じ通知を送る関数はほかに無い。
   reviewScheduleEnabled:
-    prod: false
+    prod: true
   scripts:
     hooks:
       # sls deploy / sls package 時に bootstrap を静的ビルドする。
