@@ -61,13 +61,13 @@ functions:
   github_notifications_slack:
     # provided ランタイムは実体としてパッケージ直下の bootstrap を実行する。
     # この handler 文字列は _HANDLER として渡され、src/main.cr の
-    # NOTIFICATIONS_HANDLER と一致させる必要がある。
+    # Serverless::Lambda.handler に渡す名前と一致させる必要がある。
     handler: github_notifications_slack
     events:
       - schedule: rate(1 minute)
   # 未レビューの PR を集計して通知する。旧 limit7412/no_review_notifications_slack を
   # 移したもので、同じ bootstrap を handler の値で切り替えて使う
-  # （src/main.cr の REVIEW_HANDLER と一致させる）。
+  # （src/main.cr の Serverless::Lambda.handler に渡す名前と一致させる）。
   no_review_notifications_slack:
     handler: no_review_notifications_slack
     events:
