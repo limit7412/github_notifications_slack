@@ -522,3 +522,64 @@ describe Github::Subject do
     labeled.should eq %w[PullRequest Issue]
   end
 end
+
+describe Github::PullRequest do
+  it "parses the fields used for the review summary" do
+    pull = Github::PullRequest.from_json({
+      head:                {sha: "abc"},
+      html_url:            "https://github.com/octo/repo/pull/1",
+      title:               "Add feature",
+      draft:               true,
+      user:                {login: "alice", html_url: "https://github.com/alice"},
+      assignees:           [{login: "bob"}],
+      requested_reviewers: [{login: "carol"}],
+      requested_teams:     [{slug: "backend"}],
+      labels:              [{name: "Automerge"}],
+      base:                {repo: {name: "repo", full_name: "octo/repo", owner: {login: "octo"}}},
+    }.to_json)
+
+    pull.draft?.should be_true
+    pull.user.try(&.login).should eq "alice"
+    pull.assignees.map(&.login).should eq ["bob"]
+    pull.requested_reviewers.map(&.login).should eq ["carol"]
+    pull.requested_teams.map(&.slug).should eq ["backend"]
+    pull.repository_name.should eq "octo/repo"
+    pull.base.try(&.repo).try(&.name).should eq "repo"
+  end
+
+  # チェック状態の判定では head だけを含む応答でも解析できる必要がある。
+  it "falls back to defaults when only the head is present" do
+    pull = Github::PullRequest.from_json %({"head": {"sha": "abc"}, "user": null})
+
+    pull.head.sha.should eq "abc"
+    pull.draft?.should be_false
+    pull.user.should be_nil
+    pull.assignees.should be_empty
+    pull.labels.should be_empty
+    pull.repository_name.should eq ""
+  end
+
+  describe "#any_label?" do
+    it "ignores case and surrounding spaces of the label name" do
+      pull = Github::PullRequest.from_json %({"head": {"sha": "abc"}, "labels": [{"name": " Dependencies "}]})
+
+      pull.any_label?(Set{"dependencies"}).should be_true
+      pull.any_label?(Set{"automerge"}).should be_false
+      pull.any_label?(Set(String).new).should be_false
+    end
+  end
+end
+
+describe Github::Team do
+  it "parses the organization and one level of parent" do
+    team = Github::Team.from_json({
+      slug:         "child",
+      organization: {login: "octo"},
+      parent:       {slug: "parent"},
+    }.to_json)
+
+    team.organization.try(&.login).should eq "octo"
+    team.parent.try(&.slug).should eq "parent"
+    team.parent.try(&.parent).should be_nil
+  end
+end

@@ -43,5 +43,22 @@ describe Discord::PostRepository do
 
       sent.should eq [10]
     end
+
+    # セリフだけのメッセージは embed にならないが、送信済みの件数には数える。
+    it "counts a pretext-only message that has no embed" do
+      client = RecordingClient.new
+      sent = [] of Int32
+      list = [Notify::Message.new(pretext: "serif")] + messages(3)
+      Discord::PostRepository.new(client).send_messages(list) { |count| sent << count }
+
+      client.bodies.size.should eq 1
+      sent.should eq [4]
+    end
+  end
+
+  describe "#link" do
+    it "writes a link in the Discord notation" do
+      Discord::PostRepository.new(RecordingClient.new).link("https://example.com", "text").should eq "[text](https://example.com)"
+    end
   end
 end
