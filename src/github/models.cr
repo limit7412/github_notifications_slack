@@ -82,6 +82,9 @@ module Github
 
     GENERIC_MESSAGE = "なにかあったみたいです。確認してみましょう！"
 
+    # スレッドの id。全ページを 2 度読んだ結果を突き合わせ、1 度目に読み落とした
+    # 通知を見つけるのに使う（issue #147）。
+    getter id : String?
     getter subject : Subject
     getter reason : String
     getter repository : Repository

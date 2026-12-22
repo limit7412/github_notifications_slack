@@ -44,7 +44,8 @@ module Github
     #
     # 取得しきれない場合（途中ページの一時失敗 5xx/401、またはページ数上限到達）は、
     # 不完全な取得状態で既読化して取りこぼすのを避けるため、その実行を丸ごと
-    # スキップして次回に委ねる。
+    # スキップして次回に委ねる。ページを読む間に対象が減って通知を読み落とした
+    # 場合も同じ扱いにする（issue #147）。
     def find_notifications_unread(before : Time) : Array(Notification)
       # ウォームスタート間で使い回した keep-alive 接続が GitHub 側の古い
       # レプリカに固定され、未読があるのに空応答が約 47 分続く事象を観測した
@@ -56,8 +57,42 @@ module Github
       # 処理なので、通知が長時間届かないリスクより軽いと判断した。
       @github.close
 
+      return [] of Notification unless first = fetch_all_pages(before)
+
+      # 1 回のリクエストで読み切った場合、ページの間で対象が動く余地は無い。
+      return first[:items] if first[:pages] < 2
+
+      # before が防ぐのは対象が増えることだけで、減ることは防げない。
+      # 読み終えたページにあったスレッドが更新されると、そのスレッドは before
+      # より新しくなって対象から外れ、後ろの通知が 1 件ずつ前のページへ詰まる。
+      # 詰まった通知は次のページを読んでも現れず、last_read_at による既読化で
+      # 送信されないまま既読になる（issue #147）。
+      #
+      # そこで 2 ページ以上を読んだ実行では全ページをもう 1 度読み、1 度目に
+      # 無かった通知が見つかったら、この実行を丸ごとスキップする。2 度目の
+      # 結果を足して送る方法は採らない。2 度目を読む間にも同じずれが起こり得るので、
+      # 足しても全件が揃った保証にならないためである。
+      #
+      # 検出できないのは、2 度目を読む間にもずれが起き、読み落とした通知が
+      # 2 度とも読まれなかった場合に限る。
+      return [] of Notification unless second = fetch_all_pages(before)
+
+      seen = first[:items].map(&.id).to_set
+      missed = second[:items].count { |item| !seen.includes?(item.id) }
+      if missed.positive?
+        Serverless::Lambda.print_log "found #{missed} notifications missed by the first read; skip this run to avoid marking them as read without sending"
+        return [] of Notification
+      end
+
+      first[:items]
+    end
+
+    # before より前に更新された未読通知を、1 ページ目から最終ページまで読む。
+    # 戻り値の pages は送ったリクエストの数。
+    #
+    # 読み切れなかった場合（5xx / 401、またはページ数上限到達）は nil を返す。
+    private def fetch_all_pages(before : Time) : NamedTuple(items: Array(Notification), pages: Int32)?
       notifications = [] of Notification
-      complete = false
 
       (1..MAX_PAGES).each do |page|
         params = URI::Params.build do |form|
@@ -68,14 +103,14 @@ module Github
         res = @github.get "/notifications?#{params}"
         if res.status.server_error?
           Serverless::Lambda.print_log "return 5xx error from notifications api"
-          return [] of Notification
+          return
         elsif res.status.unauthorized?
           # GitHub が断続的に 401 を返すことがあるため、毎分の次回実行に任せてスキップする。
           # トークン失効などの恒久的な 401 までサイレントに握りつぶす点は本来リトライや
           # 連続失敗の監視で区別すべきだが、個人用途の通知ツールであり実装コストに
           # 見合わないため割り切る。
           Serverless::Lambda.print_log "return 401 error from notifications api, skip"
-          return [] of Notification
+          return
         elsif res.status.client_error?
           Serverless::Lambda.print_log "return 4xx error from notifications api"
           err = Error.from_json res.body
@@ -88,20 +123,13 @@ module Github
 
         # 最終ページ（取得件数が PER_PAGE 未満）に達したら取得完了。
         # 未読がちょうど PER_PAGE の倍数のときは、次の空ページで完了になる。
-        if page_items.size < PER_PAGE
-          complete = true
-          break
-        end
+        return {items: notifications, pages: page} if page_items.size < PER_PAGE
       end
 
       # 全ページを取得しきる前に上限に達した場合、未取得の古い通知を
       # last_read_at で巻き込み既読化しないよう、この実行はスキップする。
-      unless complete
-        Serverless::Lambda.print_log "reached MAX_PAGES(#{MAX_PAGES}) without exhausting notifications; skip this run to avoid marking unfetched older notifications as read"
-        return [] of Notification
-      end
-
-      notifications
+      Serverless::Lambda.print_log "reached MAX_PAGES(#{MAX_PAGES}) without exhausting notifications; skip this run to avoid marking unfetched older notifications as read"
+      nil
     end
 
     # コメント取得に失敗した場合に本文へ出す表示用文言。内部エラー文字列を
